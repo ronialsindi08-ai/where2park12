@@ -6,6 +6,7 @@ from PIL import Image, ImageOps
 import folium
 from streamlit_folium import st_folium
 import tensorflow as tf
+from tensorflow.keras.layers import DepthwiseConv2D as BaseDepthwiseConv2D
 
 # 1. Seitenkonfiguration für Mobile UI
 st.set_page_config(
@@ -109,40 +110,47 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
+# Kompatibilitäts-Wrapper für DepthwiseConv2D (verhindert 'groups'-Fehler beim Laden älterer .h5-Modelle)
+class FixedDepthwiseConv2D(BaseDepthwiseConv2D):
+    def __init__(self, **kwargs):
+        kwargs.pop("groups", None)
+        super().__init__(**kwargs)
+
 # Eigenes Teachable-Machine-Modell (Keras .h5) & Labels laden
 @st.cache_resource
 def load_custom_model():
-    # compile=False verhindert Versionskonflikte zwischen Teachable Machine und neuerem Keras/TF
-    model = tf.keras.models.load_model("keras_model.h5", compile=False)
+    model = tf.keras.models.load_model(
+        "keras_model.h5",
+        compile=False,
+        custom_objects={"DepthwiseConv2D": FixedDepthwiseConv2D}
+    )
     with open("labels.txt", "r", encoding="utf-8") as f:
-        class_names = [line.strip() for line in f.readlines()]
+        class_names = [line.strip() for line in f.readlines() if line.strip()]
     return model, class_names
 
 try:
     tm_model, tm_labels = load_custom_model()
     model_loaded = True
+    model_error = ""
 except Exception as e:
     model_loaded = False
     model_error = str(e)
 
 # Hilfsfunktion für die Vorhersage eines einzelnen Parkplatz-Ausschnitts
 def predict_spot_with_tm(pil_crop, model, labels):
-    # Teachable Machine Standard-Input: 224x224 Pixel
     size = (224, 224)
     image_resized = ImageOps.fit(pil_crop, size, Image.Resampling.LANCZOS)
     image_array = np.asarray(image_resized)
-    
-    # Normalisierung exakt wie von Teachable Machine vorgegeben (-1 bis 1)
+
     normalized_image_array = (image_array.astype(np.float32) / 127.5) - 1
     data = np.ndarray(shape=(1, 224, 224, 3), dtype=np.float32)
     data[0] = normalized_image_array
-    
+
     prediction = model.predict(data, verbose=0)
-    index = np.argmax(prediction)
-    raw_label = labels[index].lower() # z.B. "0 frei" oder "1 belegt"
+    index = int(np.argmax(prediction))
+    raw_label = labels[index].lower() if index < len(labels) else ""
     confidence = float(prediction[0][index])
-    
-    # Prüfen, ob das Label "frei" enthält
+
     is_free = "frei" in raw_label
     return is_free, confidence
 
@@ -171,7 +179,7 @@ BASE_SPOTS = [
 def randomize_spot_statuses():
     statuses = ["Frei"] * 5 + ["Belegt"] * 5
     random.shuffle(statuses)
-    
+
     spot_data = []
     for base, status in zip(BASE_SPOTS, statuses):
         spot_data.append({
@@ -191,7 +199,6 @@ if "spots" not in st.session_state:
 # LOGIN SEITE
 # ==========================================
 if not st.session_state.logged_in:
-    # Logo eingebunden
     st.markdown("""
         <div style="display: flex; justify-content: center; margin-bottom: 0.5rem; margin-top: 1rem;">
             <svg width="84" height="84" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -204,11 +211,11 @@ if not st.session_state.logged_in:
 
     st.markdown("<h1 style='text-align: center; color: #0b5ed7; font-size: 2.2rem; margin-bottom: 0;'>Where to Park</h1>", unsafe_allow_html=True)
     st.markdown("<p style='text-align: center; color: #6c757d; font-size: 0.9rem; letter-spacing: 1px; margin-bottom: 2rem;'>AI PARKING ASSIST</p>", unsafe_allow_html=True)
-    
+
     with st.form("login_form"):
         license_input = st.text_input("Kfz-Kennzeichen eingeben", placeholder="z.B. HH-AB 1234")
         submit = st.form_submit_button("GET STARTED")
-        
+
         if submit:
             clean_input = license_input.strip()
             if clean_input != "" and "-" in clean_input:
@@ -229,11 +236,11 @@ else:
         <div class="header-box">
             <div><span style="font-size: 0.8rem; color: #6c757d; display: block;">FAHRZEUG</span><strong style="color: #0b5ed7; font-size: 1rem;">{st.session_state.license_plate}</strong></div>
     """, unsafe_allow_html=True)
-    
+
     if st.button("Logout", key="logout"):
         st.session_state.logged_in = False
         st.rerun()
-        
+
     st.markdown("</div>", unsafe_allow_html=True)
 
     tab = st.session_state.active_tab
@@ -241,7 +248,7 @@ else:
     # TAB 1: KARTE
     if tab == "Karte":
         st.subheader("Live Parkplatz-Karte")
-        
+
         if st.button("🔄 Status aktualisieren"):
             st.session_state.spots = randomize_spot_statuses()
             st.rerun()
@@ -251,7 +258,7 @@ else:
         for spot in st.session_state.spots:
             color = "green" if spot["status"] == "Frei" else "red"
             popup_text = f"<b>{spot['name']}</b><br>Status: {spot['status']}<br>Tarif: {spot['price']}"
-            
+
             folium.Marker(
                 location=[spot["lat"], spot["lon"]],
                 popup=popup_text,
@@ -264,7 +271,7 @@ else:
     # TAB 2: ÜBERSICHT (LISTE)
     elif tab == "Übersicht":
         st.subheader("Alle Parkflächen")
-        
+
         for spot in st.session_state.spots:
             badge_class = "badge-free" if spot["status"] == "Frei" else "badge-busy"
             badge_text = "FREI" if spot["status"] == "Frei" else "BELEGT"
@@ -277,16 +284,16 @@ else:
             </div>
             """, unsafe_allow_html=True)
 
-    # TAB 3: KI-SCAN (Mit deinem selbst trainierten Teachable-Machine-Modell)
+    # TAB 3: KI-SCAN
     elif tab == "KI-Scan":
         st.subheader("Smart Parkplatz-Scanner")
-        
+
         if not model_loaded:
             st.error(f"Fehler beim Laden von 'keras_model.h5' oder 'labels.txt': {model_error}")
             st.info("Stelle sicher, dass beide Dateien im Hauptverzeichnis deines GitHub-Repos liegen.")
         else:
             st.write("Wähle das Raster-Format deines Fotos aus:")
-            
+
             layout_choice = st.selectbox(
                 "Raster-Format wählen:",
                 [
@@ -299,7 +306,7 @@ else:
                     "4x3 (12 Parkplätze)"
                 ]
             )
-            
+
             uploaded_file = st.file_uploader("Luftbild hochladen", type=["jpg", "png", "jpeg"])
 
             if uploaded_file is not None:
@@ -327,39 +334,35 @@ else:
                 with st.spinner(f"Analysiere Raster ({rows}x{cols}) mit deinem KI-Modell..."):
                     cell_h = h // rows
                     cell_w = w // cols
-                    
+
                     grid_results = []
                     annotated_img = img_array.copy()
 
                     spot_index = 1
                     for r in range(rows):
                         for c in range(cols):
-                            y1, y2 = r * cell_h, (min((r + 1) * cell_h, h))
-                            x1, x2 = c * cell_w, (min((c + 1) * cell_w, w))
-                            
-                            # Einzelnen Parkplatz ausschneiden
+                            y1, y2 = r * cell_h, min((r + 1) * cell_h, h)
+                            x1, x2 = c * cell_w, min((c + 1) * cell_w, w)
+
                             cell_pil = image.crop((x1, y1, x2, y2))
-                            
-                            # Vorhersage durch dein Teachable-Machine-Modell
                             is_free, confidence = predict_spot_with_tm(cell_pil, tm_model, tm_labels)
                             status_text = "frei" if is_free else "belegt"
-                            
+
                             grid_results.append({
                                 "zone": f"P{spot_index}",
                                 "status": status_text,
                                 "conf": round(confidence * 100, 1)
                             })
-                            
-                            # Grün (0, 255, 0) für frei, Rot (255, 0, 0) für belegt
+
                             box_color = (0, 255, 0) if is_free else (255, 0, 0)
                             cv2.rectangle(annotated_img, (x1, y1), (x2, y2), box_color, 4)
-                            cv2.putText(annotated_img, f"P{spot_index}", (x1 + 10, y1 + 35), 
+                            cv2.putText(annotated_img, f"P{spot_index}", (x1 + 10, y1 + 35),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
-                            
+
                             spot_index += 1
 
                 st.image(annotated_img, caption="Ergebnis (Grün = Frei, Rot = Belegt)", use_column_width=True)
-                
+
                 st.write("---")
                 st.markdown("### 📊 Einzelauswertung:")
                 for item in grid_results:
