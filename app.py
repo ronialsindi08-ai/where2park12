@@ -5,8 +5,8 @@ import numpy as np
 from PIL import Image, ImageOps
 import folium
 from streamlit_folium import st_folium
-import tensorflow as tf
-from tensorflow.keras.layers import DepthwiseConv2D as BaseDepthwiseConv2D
+import tf_keras
+from tf_keras.layers import DepthwiseConv2D as BaseDepthwiseConv2D
 
 # 1. Seitenkonfiguration für Mobile UI
 st.set_page_config(
@@ -110,16 +110,16 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# Kompatibilitäts-Wrapper für DepthwiseConv2D (verhindert 'groups'-Fehler beim Laden älterer .h5-Modelle)
+# Kompatibilitäts-Wrapper für DepthwiseConv2D
 class FixedDepthwiseConv2D(BaseDepthwiseConv2D):
     def __init__(self, **kwargs):
         kwargs.pop("groups", None)
         super().__init__(**kwargs)
 
-# Eigenes Teachable-Machine-Modell (Keras .h5) & Labels laden
+# Eigenes Teachable-Machine-Modell (Keras .h5) & Labels über tf_keras laden
 @st.cache_resource
 def load_custom_model():
-    model = tf.keras.models.load_model(
+    model = tf_keras.models.load_model(
         "keras_model.h5",
         compile=False,
         custom_objects={"DepthwiseConv2D": FixedDepthwiseConv2D}
